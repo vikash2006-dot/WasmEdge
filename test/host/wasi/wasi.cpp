@@ -3955,6 +3955,74 @@ TEST(WasiTest, Random) {
   Env.fini();
 }
 
+TEST(WasiTest, FdReadWriteWithoutIOVs) {
+  namespace fs = std::filesystem;
+
+  const auto Root = fs::path(
+      "wasmedge-wasi-empty-iovs-" +
+      std::to_string(
+          std::chrono::steady_clock::now().time_since_epoch().count()));
+  struct RootCleanup {
+    fs::path Path;
+    ~RootCleanup() {
+      std::error_code Error;
+      fs::remove_all(Path, Error);
+    }
+  } Cleanup{Root};
+  std::error_code Error;
+  ASSERT_TRUE(fs::create_directories(Root, Error));
+  ASSERT_FALSE(Error);
+
+  WasmEdge::Host::WASI::Environ Env;
+  Env.init({"/:" + Root.string()}, "test"s, {}, {});
+  constexpr __wasi_fd_t RootFd = 3;
+
+  auto FdResult = Env.pathOpen(
+      RootFd, "data.txt"sv, static_cast<__wasi_lookupflags_t>(0),
+      __WASI_OFLAGS_CREAT | __WASI_OFLAGS_TRUNC,
+      __WASI_RIGHTS_FD_READ | __WASI_RIGHTS_FD_WRITE | __WASI_RIGHTS_FD_SEEK |
+          __WASI_RIGHTS_FD_TELL,
+      static_cast<__wasi_rights_t>(0), static_cast<__wasi_fdflags_t>(0));
+  ASSERT_TRUE(FdResult);
+  const __wasi_fd_t Fd = *FdResult;
+
+  const std::array<uint8_t, 2> Data = {'a', 'b'};
+  std::array<WasmEdge::Span<const uint8_t>, 1> DataIOVs = {Data};
+  __wasi_size_t NWritten = 0;
+  ASSERT_TRUE(Env.fdWrite(Fd, DataIOVs, NWritten));
+  ASSERT_EQ(NWritten, UINT32_C(2));
+
+  // An empty list of buffers transfers nothing and is not an error.
+  const WasmEdge::Span<WasmEdge::Span<const uint8_t>> NoWriteIOVs;
+  const WasmEdge::Span<WasmEdge::Span<uint8_t>> NoReadIOVs;
+  __wasi_size_t Count = 1;
+  EXPECT_TRUE(Env.fdWrite(Fd, NoWriteIOVs, Count));
+  EXPECT_EQ(Count, UINT32_C(0));
+  Count = 1;
+  EXPECT_TRUE(Env.fdPwrite(Fd, NoWriteIOVs, 0, Count));
+  EXPECT_EQ(Count, UINT32_C(0));
+  Count = 1;
+  EXPECT_TRUE(Env.fdPread(Fd, NoReadIOVs, 0, Count));
+  EXPECT_EQ(Count, UINT32_C(0));
+  __wasi_filesize_t Offset = 0;
+  ASSERT_TRUE(Env.fdSeek(Fd, 0, __WASI_WHENCE_SET, Offset));
+  Count = 1;
+  EXPECT_TRUE(Env.fdRead(Fd, NoReadIOVs, Count));
+  EXPECT_EQ(Count, UINT32_C(0));
+
+  ASSERT_TRUE(Env.fdTell(Fd, Offset));
+  EXPECT_EQ(Offset, UINT64_C(0));
+  std::array<uint8_t, 2> ReadBuffer{};
+  std::array<WasmEdge::Span<uint8_t>, 1> ReadIOVs = {ReadBuffer};
+  __wasi_size_t NRead = 0;
+  ASSERT_TRUE(Env.fdRead(Fd, ReadIOVs, NRead));
+  EXPECT_EQ(NRead, UINT32_C(2));
+  EXPECT_EQ(ReadBuffer, Data);
+
+  EXPECT_TRUE(Env.fdClose(Fd));
+  Env.fini();
+}
+
 TEST(WasiTest, ReadOnlyPreopenReducesChildRights) {
   namespace fs = std::filesystem;
 
